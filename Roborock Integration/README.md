@@ -5,7 +5,7 @@
 ## What you get
 
 One device per vacuum with:
-- **Status:** state, battery, error, dock error, current room, clean time, area and percent, fan power, mop mode, mop water mode, consumables
+- **Status:** state, battery, error, dock error, water shortage, dock tank/bag/fluid status (`cleanWaterBox`, `dirtyWaterBox`, `dustBagStatus`, `cleaningFluid`), mop & water box attached, mop drying & remaining minutes, current room, last room, clean time, area and percent, fan power, mop mode, mop water mode, consumables
 - **Commands:** Vacuum Control (Start, Pause, Resume, Dock), Dock Control (empty the bin, wash the mop), clean selected rooms (with optional mop water level), run a Roborock scene, raw commands
 - **Connection:** healthStatus, IP and the local protocol in use
 - **Alerts & Watcher:** built-in Push, Speech/TTS, and Audio notifications for vacuum errors, dock errors, offline status, and low consumables
@@ -74,6 +74,7 @@ A job started from the Roborock app or a schedule shows up within the docked pol
 ## Rooms and scenes
 
 - Each vacuum's card on the app's main page lists its rooms and scenes with their IDs. A green dot marks the room it's cleaning now. Signed out, rooms show as last known and scenes are greyed out.
+- **currentRoom** and **lastRoom:** `currentRoom` shows the room being cleaned and resets to `none` when docked; `lastRoom` remembers the last cleaned room.
 - **roomsList** shows each room as `( Room name: ID )`. Use the IDs with **Vacuum Rooms**, e.g. `16, 17`.
 - **tile:** turn on **Dashboard tile** on the vacuum device, then add an **Attribute** tile on a dashboard with the attribute `tile`. It shows the vacuum's status, battery, online or offline, any error, the last or current clean, and progress while cleaning, or filter and brush life while docked. It updates at most once a minute. A 2 x 2 tile fits the card. Dashboards cut a tile off at 1,024 characters, so keep the vacuum's device name to 40 characters or fewer (the logs warn if the card goes over). Coming from bloodtick's driver with the xxTile card, point that dashboard tile at this vacuum's `tile` attribute.
 - **scenesList** shows your Roborock scenes. **Vacuum Scene** runs one through the Roborock cloud (the only command that does).
@@ -102,7 +103,7 @@ Open **Alerts & Watcher** under **Quick Settings** on the app's main page to get
 - **What to watch:** Vacuum `error` and `dockError` changes (on by default), `waterShortage` (`water_shortage_status`, on by default), dock tank/bag/fluid status (`cleanWaterBox`, `dirtyWaterBox`, `dustBagStatus`, `cleaningFluid` from `dss`, on by default), optional `healthStatus` offline alerts (past the 90-second grace period), optional recovery/cleared notifications, and optional low-consumable alerts (10%, 15%, or 20% threshold for filter, brushes, and sensors).
 - **Independent mode filters & Quiet Hours:** **Only send Push in these hub modes** and **Only speak / play audio in these modes** operate independently—so you can mute spoken Echo announcements when Away while still receiving Pushover alerts. **Quiet Hours** silences Speech/Audio while optionally keeping Push enabled.
 - **Repeat reminders & cooldown:** Configurable repeat interval (15 minutes to 4 hours) with a max repeat cap while an error stays unresolved, plus a duplicate alert cooldown.
-- **Live status & testing:** Active `error` and `dockError` states appear as red tags on each vacuum card and in the top banner. Use **Send Test Alert** to verify your devices and click **Done** on the main page to activate subscriptions.
+- **Live status & testing:** Active `error`, `dockError`, `waterShortage`, and dock tank/bag/fluid problems appear as red tags on each vacuum card and in the top banner. Use **Send Test Alert** to verify your devices and click **Done** on the main page to activate subscriptions.
 
 ## Dock Control
 

@@ -4,7 +4,7 @@ Built-in **Alerts & Watcher** for vacuum errors, dock errors, offline status, an
 **What's New:**
 - **Alerts & Watcher page** (under **Quick Settings** on the main page): configure Push (`capability.notification`), Speech/TTS (`capability.speechSynthesis`), and Audio (`capability.audioNotification`) devices with optional volume override, message prefix, and a **Send Test Alert** button.
 - **Watched Events:** vacuum `error` and `dockError` changes (on by default), `waterShortage` (`water_shortage_status`, on by default), dock tank/bag/fluid status (`cleanWaterBox`, `dirtyWaterBox`, `dustBagStatus`, `cleaningFluid`, on by default), optional `healthStatus` offline alerts, optional recovery/cleared notifications, and optional low-consumable alerts (10%, 15%, or 20% threshold).
-- **New Driver Attributes (`get_status`):** `waterShortage`, `mopAttached`, `waterBoxAttached`, `mopDrying`, `mopDryingRemaining (min)`, `cleanWaterBox`, `dirtyWaterBox`, `dustBagStatus`, and `cleaningFluid`.
+- **New Driver Attributes (`get_status`):** `waterShortage`, `mopAttached`, `waterBoxAttached`, `mopDrying`, `mopDryingRemaining (min)`, `cleanWaterBox`, `dirtyWaterBox`, `dustBagStatus`, `cleaningFluid`, and `lastRoom` (retains the last cleaned room while `currentRoom` resets to `none` when docked).
 - **Reminders & Quiet Hours:** repeat reminders while an error remains unresolved (15 min to 4 hr with max repeat cap), duplicate alert cooldown, independent hub mode filters for Push vs. Speech/Audio, and Quiet Hours (suppresses Speech/Audio while optionally keeping Push).
 - **Live UI Badges:** active `error` and `dockError` states now display directly on each vacuum's card and in the top status banner.
 
