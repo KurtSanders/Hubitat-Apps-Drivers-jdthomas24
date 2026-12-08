@@ -170,6 +170,9 @@ private String vacuumCardHtml(Map v) {
         if (e && e != "no error") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Error: ${esc(e)}</span>"
         if (de && de != "no error") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Dock: ${esc(de)}</span>"
         if (ws == "shortage") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Water shortage</span>"
+        ["cleanWaterBox": "Clean water", "dirtyWaterBox": "Dirty water", "dustBagStatus": "Dust bag", "cleaningFluid": "Cleaning fluid"].each { attr, lbl ->
+            if (child.currentValue(attr)?.toString() == "problem") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>${lbl}</span>"
+        }
     }
     String proto = child?.currentValue("protocol") ?: "not connected"
     String mac = mem("macs")[v.duid] ? " &middot; MAC ${esc(mem("macs")[v.duid])}" : ""
@@ -1246,6 +1249,7 @@ def alertsPage() {
             input "alertOnVacError", "bool", title: "Vacuum errors (e.g. robot trapped, main brush jammed)", defaultValue: true, width: 12
             input "alertOnDockError", "bool", title: "Dock errors (e.g. water empty, waste tank full, duct blockage)", defaultValue: true, width: 12
             input "alertOnWaterShortage", "bool", title: "Water shortage (water_shortage_status from robot)", defaultValue: true, width: 12
+            input "alertOnDockStatus", "bool", title: "Dock tank / bag / fluid status (clean/dirty water, dust bag, cleaning fluid)", defaultValue: true, width: 12
             input "alertOnOffline", "bool", title: "Vacuum offline (unreachable past 90 s grace period)", defaultValue: false, width: 12
             input "alertOnClear", "bool", title: "Notify when error or offline status clears", defaultValue: false, width: 12
             input "alertConsumablePct", "enum", title: "Low consumable alert (filter, brushes, sensors)", options: CONSUMABLE_OPTS, defaultValue: "0", width: 12
@@ -1296,6 +1300,9 @@ private List activeErrorSummaries(List kids) {
         if (e && e != "no error") out << "${esc(d.displayName)}: ${esc(e)}"
         if (de && de != "no error") out << "${esc(d.displayName)} dock: ${esc(de)}"
         if (ws == "shortage") out << "${esc(d.displayName)}: water shortage"
+        ["cleanWaterBox": "clean water box", "dirtyWaterBox": "dirty water box", "dustBagStatus": "dust bag", "cleaningFluid": "cleaning fluid"].each { attr, lbl ->
+            if (d.currentValue(attr)?.toString() == "problem") out << "${esc(d.displayName)} dock: ${lbl} problem"
+        }
     }
     return out
 }
@@ -1309,6 +1316,7 @@ private void syncAlertSubscriptions() {
         subscribe(child, "error", "vacuumAlertEvent")
         subscribe(child, "dockError", "vacuumAlertEvent")
         subscribe(child, "waterShortage", "vacuumAlertEvent")
+        ["cleanWaterBox", "dirtyWaterBox", "dustBagStatus", "cleaningFluid"].each { attr -> subscribe(child, attr, "vacuumAlertEvent") }
         subscribe(child, "healthStatus", "vacuumAlertEvent")
         if (pctThresh > 0) {
             CONSUMABLE_NAMES.keySet().each { attr -> subscribe(child, attr, "consumableAlertEvent") }
@@ -1328,12 +1336,14 @@ def vacuumAlertEvent(evt) {
 
     if (attr == "error" && settings.alertOnVacError == false) return
     if (attr == "dockError" && settings.alertOnDockError == false) return
+    List dockStatusAttrs = ["cleanWaterBox", "dirtyWaterBox", "dustBagStatus", "cleaningFluid"]
     if (attr == "waterShortage" && settings.alertOnWaterShortage == false) return
+    if (attr in dockStatusAttrs && settings.alertOnDockStatus == false) return
     if (attr == "healthStatus" && !settings.alertOnOffline) return
 
     String dni = dev.deviceNetworkId
     String key = "${dni}:${attr}"
-    boolean isActive = (attr == "healthStatus") ? (val == "offline") : (attr == "waterShortage") ? (val == "shortage") : (val != "no error")
+    boolean isActive = (attr == "healthStatus") ? (val == "offline") : (attr == "waterShortage") ? (val == "shortage") : (attr in dockStatusAttrs) ? (val == "problem") : (val != "no error")
     Map active = (state.activeAlerts ?: [:]) as Map
 
     if (isActive) {
@@ -1355,7 +1365,7 @@ def vacuumAlertEvent(evt) {
             state.activeAlerts = active
             if (!hasPendingRepeats(active)) unschedule("checkAlertRepeats")
             if (settings.alertOnClear) {
-                String label = attr == "dockError" ? "dock error" : attr == "healthStatus" ? "connection" : attr == "waterShortage" ? "water shortage" : "error"
+                String label = dockStatusLabel(attr) ?: (attr == "dockError" ? "dock error" : attr == "healthStatus" ? "connection" : attr == "waterShortage" ? "water shortage" : "error")
                 sendAlert("${dev.displayName} ${label} cleared (${val}).", false)
             }
         }
@@ -1396,7 +1406,7 @@ def checkAlertRepeats() {
         def child = getChildDevice(entry.dni as String)
         if (!child) { toRemove << key; return }
         String cur = child.currentValue(entry.attr as String)?.toString()?.trim()
-        boolean stillActive = (entry.attr == "healthStatus") ? (cur == "offline") : (entry.attr == "waterShortage") ? (cur == "shortage") : (cur && cur != "no error")
+        boolean stillActive = (entry.attr == "healthStatus") ? (cur == "offline") : (entry.attr == "waterShortage") ? (cur == "shortage") : (dockStatusLabel(entry.attr as String) != null) ? (cur == "problem") : (cur && cur != "no error")
         if (!stillActive) { toRemove << key; return }
         int cnt = (entry.count ?: 1) as int
         if (cnt <= maxRep && (now() - (entry.lastAt as long)) >= repMs) {
@@ -1410,6 +1420,10 @@ def checkAlertRepeats() {
     if (!hasPendingRepeats(active)) unschedule("checkAlertRepeats")
 }
 
+private String dockStatusLabel(String attr) {
+    ["cleanWaterBox": "clean water box", "dirtyWaterBox": "dirty water box", "dustBagStatus": "dust bag", "cleaningFluid": "cleaning fluid"][attr]
+}
+
 private boolean hasPendingRepeats(Map active) {
     if (!active || ((settings.alertRepeatMins ?: "0") as int) <= 0) return false
     int maxRep = (settings.alertMaxRepeats ?: 3) as int
@@ -1417,7 +1431,9 @@ private boolean hasPendingRepeats(Map active) {
 }
 
 private String formatAlertMessage(String devName, String attr, String val, int reminderNum) {
-    String core = attr == "dockError" ? "${devName} dock alert: ${val}." :
+    String dockLbl = dockStatusLabel(attr)
+    String core = dockLbl ? "${devName} dock alert: ${dockLbl} ${val}." :
+        attr == "dockError" ? "${devName} dock alert: ${val}." :
         attr == "healthStatus" ? "${devName} is offline." :
         attr == "waterShortage" ? "${devName} alert: water shortage." :
         "${devName} alert: ${val}."

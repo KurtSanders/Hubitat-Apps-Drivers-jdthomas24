@@ -51,7 +51,7 @@
       side by side). Shared static maps are ConcurrentHashMaps (no null values). Refresh also asks the app to
       re-read scenes.
      -1.1.1: Number of buttons setting explained on the device page (see the Buttons tip).
-     -1.2.0: Added waterShortage attribute from get_status (water_shortage_status).
+     -1.2.0: Added waterShortage, mopAttached, waterBoxAttached, mopDrying, mopDryingRemaining (min), and dock dss tank/bag/fluid attributes from get_status.
 */
 
 import groovy.transform.Field
@@ -133,6 +133,14 @@ metadata {
         attribute "dustCollection", "enum", ["off","on"]
         attribute "dockError", "enum", dockErrorCodes.values().collect{ it.toLowerCase() }
         attribute "waterShortage", "enum", ["ok", "shortage"]
+        attribute "mopAttached", "enum", ["true", "false"]
+        attribute "waterBoxAttached", "enum", ["true", "false"]
+        attribute "mopDrying", "enum", ["off", "on"]
+        attribute "mopDryingRemaining (min)", "number"
+        attribute "cleanWaterBox", "enum", ["ok", "problem"]
+        attribute "dirtyWaterBox", "enum", ["ok", "problem"]
+        attribute "dustBagStatus", "enum", ["ok", "problem"]
+        attribute "cleaningFluid", "enum", ["ok", "problem"]
         attribute "name", "string"
         attribute "state", "enum", stateCodes.values().collect{ it.toLowerCase() }
         attribute "error", "string"   // string: the full list is over the hub's 1,024-character enum limit
@@ -572,6 +580,17 @@ private void processStatus(Map r) {
         int ws = r.water_shortage_status as int
         if (sendIf("waterShortage", ws == 0 ? "ok" : "shortage") && ws != 0) logW "Water shortage reported"
     }
+    if (r.water_box_carriage_status != null) sendIf("mopAttached", (r.water_box_carriage_status as int) != 0 ? "true" : "false")
+    if (r.water_box_status != null) sendIf("waterBoxAttached", (r.water_box_status as int) != 0 ? "true" : "false")
+    if (r.dry_status != null) sendIf("mopDrying", (r.dry_status as int) != 0 ? "on" : "off")
+    if (r.rdt != null) sendIf("mopDryingRemaining (min)", Math.ceil((r.rdt as int) / 60.0) as int)
+    if (r.dss != null) {
+        int dss = r.dss as int
+        dssAttr("cleanWaterBox", (dss >> 2) & 3)
+        dssAttr("dirtyWaterBox", (dss >> 4) & 3)
+        dssAttr("dustBagStatus", (dss >> 6) & 3)
+        dssAttr("cleaningFluid", (dss >> 10) & 3)
+    }
     codeAttr("fanPower", fanPowerCodes, r.fan_power)
     codeAttr("mopMode", mopModeCodes, r.mop_mode)
     processWater(r.water_box_mode)
@@ -686,14 +705,20 @@ private boolean sendIf(String name, value, String desc = null, String unit = nul
     Map e = [name: name, value: value, descriptionText: desc ?: "${device.displayName} ${name} is ${value}"]
     if (unit) e.unit = unit
     sendEvent(e)
-    if (name in ["state", "switch", "healthStatus", "error", "dockError", "waterShortage"]) logN e.descriptionText
+    if (name in ["state", "switch", "healthStatus", "error", "dockError", "waterShortage", "cleanWaterBox", "dirtyWaterBox", "dustBagStatus", "cleaningFluid"]) logN e.descriptionText
     if (settings.tileEnable && name != "tile" && name in TILE_INPUTS) scheduleTile()
     return true
 }
 
+private void dssAttr(String name, int val) {
+    if (val == 1 || val == 2) {
+        if (sendIf(name, val == 2 ? "ok" : "problem") && val == 1) logW "${name}: problem reported by dock"
+    }
+}
+
 // ---------- dashboard tile ----------
 
-@Field static final List TILE_INPUTS = ["state", "battery", "healthStatus", "error", "dockError", "waterShortage", "dustCollection", "cleanTime (min)",
+@Field static final List TILE_INPUTS = ["state", "battery", "healthStatus", "error", "dockError", "waterShortage", "cleanWaterBox", "dirtyWaterBox", "dustBagStatus", "cleaningFluid", "dustCollection", "cleanTime (min)",
     "cleanArea (sq ft)", "cleanArea (sq m)", "cleanPercent (%)", "remainingFilter (%)", "remainingMainBrush (%)", "remainingSideBrush (%)", "name"]
 
 private void scheduleTile() {
