@@ -1308,7 +1308,7 @@ private void syncAlertSubscriptions() {
             CONSUMABLE_NAMES.keySet().each { attr -> subscribe(child, attr, "consumableAlertEvent") }
         }
     }
-    if (state.activeAlerts && ((settings.alertRepeatMins ?: "0") as int) > 0) runEvery5Minutes("checkAlertRepeats")
+    if (!settings.alertsPaused && hasPendingRepeats(state.activeAlerts as Map)) runEvery5Minutes("checkAlertRepeats")
     else unschedule("checkAlertRepeats")
 }
 
@@ -1344,11 +1344,13 @@ def vacuumAlertEvent(evt) {
         if (((settings.alertRepeatMins ?: "0") as int) > 0) runEvery5Minutes("checkAlertRepeats")
     } else {
         Map old = active.remove(key) as Map
-        state.activeAlerts = active
-        if (!active) unschedule("checkAlertRepeats")
-        if (old && settings.alertOnClear) {
-            String label = attr == "dockError" ? "dock error" : attr == "healthStatus" ? "connection" : "error"
-            sendAlert("${dev.displayName} ${label} cleared (${val}).", false)
+        if (old != null) {
+            state.activeAlerts = active
+            if (!hasPendingRepeats(active)) unschedule("checkAlertRepeats")
+            if (settings.alertOnClear) {
+                String label = attr == "dockError" ? "dock error" : attr == "healthStatus" ? "connection" : "error"
+                sendAlert("${dev.displayName} ${label} cleared (${val}).", false)
+            }
         }
     }
 }
@@ -1398,7 +1400,13 @@ def checkAlertRepeats() {
     }
     toRemove.each { active.remove(it) }
     state.activeAlerts = active
-    if (!active) unschedule("checkAlertRepeats")
+    if (!hasPendingRepeats(active)) unschedule("checkAlertRepeats")
+}
+
+private boolean hasPendingRepeats(Map active) {
+    if (!active || ((settings.alertRepeatMins ?: "0") as int) <= 0) return false
+    int maxRep = (settings.alertMaxRepeats ?: 3) as int
+    return active.any { k, v -> ((v?.count ?: 1) as int) <= maxRep }
 }
 
 private String formatAlertMessage(String devName, String attr, String val, int reminderNum) {
@@ -1423,7 +1431,9 @@ private void sendAlert(String rawMsg, boolean isTest) {
         logN "Push alert suppressed (mode ${location.mode}): ${msg}"
     }
     if (quiet || speechModeBlocked) {
-        logN "Speech/audio alert suppressed (${quiet ? 'Quiet Hours' : 'mode ' + location.mode}): ${msg}"
+        if (settings.alertSpeechDevices || settings.alertAudioDevices) {
+            logN "Speech/audio alert suppressed (${quiet ? 'Quiet Hours' : 'mode ' + location.mode}): ${msg}"
+        }
         return
     }
     Integer vol = settings.alertAudioVol != null ? (settings.alertAudioVol as int) : null
