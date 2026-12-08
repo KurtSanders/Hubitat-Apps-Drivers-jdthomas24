@@ -32,6 +32,7 @@
       (lookupBusy/lookupWait); the 10-min limit counts only lookups that ran. Refresh on a vacuum also re-reads
       its scenes (same 5-min cooldown; skip logged once per cooldown).
      -1.1.1: Buttons tip (one-tap actions with the vacuum's PushableButton).
+     -1.2.0: Built-in Alerts & Watcher for vacuum errors, dock errors, offline status, low consumables, repeat reminders and quiet hours.
 */
 
 import groovy.transform.Field
@@ -41,7 +42,13 @@ import javax.crypto.spec.SecretKeySpec
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
-@Field static final String APP_VERSION = "1.1.1"
+@Field static final String APP_VERSION = "1.2.0"
+@Field static final Map ALERT_REPEAT_OPTS = ["0": "Off (send once)", "15": "Every 15 minutes", "30": "Every 30 minutes",
+                                              "60": "Every 1 hour", "120": "Every 2 hours", "240": "Every 4 hours"]
+@Field static final Map CONSUMABLE_OPTS = ["0": "Off", "10": "10% or lower", "15": "15% or lower", "20": "20% or lower"]
+@Field static final Map CONSUMABLE_NAMES = ["remainingFilter (%)": "Filter", "remainingMainBrush (%)": "Main Brush",
+                                            "remainingSideBrush (%)": "Side Brush", "remainingSensors (%)": "Sensors",
+                                            "remainingHighSpeedMaintBrush (%)": "High-Speed Maint Brush"]
 @Field static final long SCENES_COOLDOWN_MS = 300000L
 @Field static final Map scenesPending = new ConcurrentHashMap()
 @Field static final Map MEM = new ConcurrentHashMap()          // "appId:name" -> per-vacuum data (macs, vacRooms, ipLookups)
@@ -77,6 +84,7 @@ definition(
 
 preferences {
     page(name: "mainPage")
+    page(name: "alertsPage")
     page(name: "tipsPage")
 }
 
@@ -116,6 +124,8 @@ def mainPage() {
         }
         section(sectionClass: "app-ui-links app-main-settings") {
             paragraph rawHtml: true, columnHeader("Quick Settings")
+            href name: "alerts", title: "<i class='pi pi-bell' aria-hidden='true'></i>Alerts & Watcher", page: "alertsPage",
+                description: alertSummaryText(), width: 12, style: "margin:0 0 8px;"
             input "logLevel", "enum", title: "Log level", options: LOG_LEVELS, defaultValue: "Errors Only", submitOnChange: true, width: 12
             fullLogsTimer()
             paragraph rawHtml: true, loggingDetailsPopupHtml()
@@ -138,6 +148,8 @@ private Map bannerState(List vacs) {
     List off = kids.findAll { it.currentValue("healthStatus") != "online" }
     if (off) return [ok: false, title: off.size() == kids.size() ? "Vacuum offline" : "Some vacuums offline",
         summary: "Can't reach ${off.collect { esc(it.displayName) }.join(', ')}. Retrying on its own."]
+    List activeErrs = activeErrorSummaries(kids)
+    if (activeErrs) return [ok: false, title: activeErrs.size() == 1 ? "Vacuum / dock alert" : "Multiple alerts", summary: activeErrs.join(" &middot; ")]
     String proto = kids.collect { it.currentValue("protocol") }.findAll { it }.unique().join("/")
     String conn = "${countText(kids.size(), 'vacuum')} connected locally${proto ? ' &middot; ' + proto : ''}"
     if (!authData()) return [ok: false, title: "Signed out", summary: "${conn}. Local control keeps working; sign in for scenes, Rescan and IP recovery."]
@@ -150,13 +162,20 @@ private String vacuumCardHtml(Map v) {
         !child ? "<span class='p-tag p-tag-warning border-round-xl px-2 py-1 text-xs font-bold'>Not added</span>" :
         child.currentValue("healthStatus") == "online" ? "<span class='p-tag p-tag-success border-round-xl px-2 py-1 text-xs font-bold'>Connected</span>" :
         "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Offline</span>"
+    String errTag = ""
+    if (child) {
+        String e = child.currentValue("error")?.toString()
+        String de = child.currentValue("dockError")?.toString()
+        if (e && e != "no error") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Error: ${esc(e)}</span>"
+        if (de && de != "no error") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Dock: ${esc(de)}</span>"
+    }
     String proto = child?.currentValue("protocol") ?: "not connected"
     String mac = mem("macs")[v.duid] ? " &middot; MAC ${esc(mem("macs")[v.duid])}" : ""
     String link = child ? " &middot; <a href='/device/edit/${child.id}' target='_blank' class='hub-text-link no-underline'>device page " +
         "<i class='fa-regular fa-external-link' style='font-size:0.8em'></i></a>" : ""
     // Bordered card, same as Sofabaton's hub cards.
     "<div style='border:1px solid var(--surface-border, rgba(0,0,0,.12));border-radius:10px;padding:10px 14px;margin:6px 0 0;background:var(--surface-card, transparent)'>" +
-        "<div class='flex align-items-center gap-2'><span class='font-semibold'>${esc(v.name)}</span>${tag}</div>" +
+        "<div class='flex align-items-center flex-wrap gap-2'><span class='font-semibold'>${esc(v.name)}</span>${tag}${errTag}</div>" +
         "<div class='text-color-secondary' style='font-size:13px;'>${esc(v.model ?: '')} &middot; local protocol ${esc(proto)}${mac}${link}</div>" +
         (child ? roomsScenesHtml(v.duid as String, child) : "") + "</div>"
 }
@@ -203,6 +222,7 @@ def initialize() {
     fullLogsTimer()
     scheduleDailyScenes()
     syncChildren()
+    syncAlertSubscriptions()
 }
 
 def fullLogsOff() { state.remove("fullSince"); app.updateSetting("logLevel", [type: "enum", value: "Normal"]); logN "Full logging turned off after 30 minutes" }
@@ -218,6 +238,7 @@ private void fullLogsTimer() {
 
 def appButtonHandler(String btn) {
     state.remove("msg")
+    state.remove("alertMsg")
     try {
         switch (btn) {
             case "sendCode": requestCode(); break
@@ -230,9 +251,22 @@ def appButtonHandler(String btn) {
                 syncCloudHelper()
                 state.msg = "Signed out. Vacuums keep running locally and room names stay as last known. Scenes, Rescan and finding a changed IP need a sign-in."
                 break
+            case "testAlert":
+                if (!hasAlertDevices()) { state.alertMsg = err("Select at least one Push, Speech, or Audio device below first."); break }
+                sendAlert("Test alert from Roborock Integration: vacuum & dock watcher is active.", true)
+                state.alertMsg = "Test alert sent to your selected notification devices."
+                break
+            case "clearAlerts":
+                state.remove("activeAlerts")
+                state.remove("alertSentAt")
+                state.remove("consumableAlerted")
+                unschedule("checkAlertRepeats")
+                state.alertMsg = "Active alert tracking and repeat timers reset."
+                break
         }
     } catch (e) {
-        state.msg = "<span style='color:#c62828;'>${esc(e.message)}</span>"
+        String errHtml = "<span style='color:#c62828;'>${esc(e.message)}</span>"
+        if (btn in ["testAlert", "clearAlerts"]) state.alertMsg = errHtml else state.msg = errHtml
         logE "${btn} failed: ${e}"
     }
 }
@@ -815,9 +849,10 @@ private List tipsTopics() {
                     .collect { "<tr><td style='padding:3px 14px 3px 0'>${it[0]}</td><td style='padding:3px 0'>${it[1]}</td></tr>" }.join("") + "</table>" +
                 "<p>Other models that use L01 or 1.0 should work too. Your vacuum's card in the app shows which one it uses. If yours isn't listed, tap <b>Diagnostics</b> on its device and post the report in the forum thread so it can be added.</p>" +
                 "<p><b>Not supported:</b> Dyad, Zeo and the newer Q7 / Q10 models that use Roborock's B01 protocol (older models like the Q7 Max work). Units made for the China market may refuse local status outside China.</p>"],
-        [id: "errors", label: "Errors and alerts", title: "Using errors in rules", group: "Using it", icon: "pi-exclamation-triangle",
+        [id: "errors", label: "Errors and alerts", title: "Built-in watcher & using errors in rules", group: "Using it", icon: "pi-exclamation-triangle",
             body: "<p><b>error</b> shows what the vacuum reports, in Roborock's own words (for example <i>robot trapped</i> or <i>main brush jammed</i>). <b>dockError</b> does the same for the dock. Both read <i>no error</i> when all is well.</p>" +
-                "<p><b>For alerts, trigger on the change, not on one message:</b> a rule that fires when <b>error</b> changes and isn't <i>no error</i>, then sends the error text in the notification. That catches every problem, including ones you didn't plan for.</p>" +
+                "<p><b>Built-in Alerts &amp; Watcher:</b> open <b>Alerts &amp; Watcher</b> under Quick Settings on the main page to send push, speech/TTS, or audio notifications whenever a vacuum or dock error occurs, a vacuum goes offline, or consumables run low—with optional repeat reminders and quiet hours.</p>" +
+                "<p><b>Using Rule Machine instead?</b> Trigger on the change, not on one message: fire when <b>error</b> or <b>dockError</b> changes and isn't <i>no error</i>, then send the attribute value in the notification.</p>" +
                 "<p>The vacuum reports what its sensors see, not always the cause. A trapped robot with something against its intake can report <i>filter blocked or wet</i> even when the filter is fine.</p>" +
                 "<p>A code the integration doesn't know yet shows as <i>error</i> plus its number (for example <i>error 47</i>), and the log asks you to post it in the forum thread so it can be added.</p>"],
         [id: "setup", label: "Setup", title: "Setting up a vacuum", group: "Getting started", icon: "pi-cog",
@@ -1183,4 +1218,242 @@ private String legacyLightThemeCss() {
 
 private String tileSecondaryTextCss() {
     legacyLightThemeCss() + "#formApp .hrefElem > .state-incomplete-text, #formApp .hrefElem > .state-complete-text { font-size: 14px !important; }"
+}
+
+// ---------- Alerts & Watcher ----------
+
+def alertsPage() {
+    List kids = getChildDevices().findAll { it.deviceNetworkId != CLOUD_DNI }
+    List active = activeErrorSummaries(kids)
+    String amsg = state.alertMsg
+    state.remove("alertMsg")
+    dynamicPage(name: "alertsPage", title: "Alerts & Watcher") {
+        section(sectionClass: "app-main-overview") {
+            String summary = active ? active.join(" &middot; ") : (kids ? "All vacuums normal &mdash; no active errors." : "No vacuum devices added yet.")
+            paragraph rawHtml: true, statusBannerHtml(!active, active ? "Active vacuum / dock alerts" : "Watcher status", summary)
+            if (amsg) paragraph rawHtml: true, "<div class='text-color-secondary' style='font-size:14px;'>${amsg}</div>"
+        }
+        section(sectionClass: "app-ui-links app-main-content") {
+            paragraph rawHtml: true, columnHeader("Notification devices")
+            input "alertPushDevices", "capability.notification", title: "Push notification devices", multiple: true, required: false, submitOnChange: true, width: 12
+            input "alertSpeechDevices", "capability.speechSynthesis", title: "Speech / TTS devices (Echo Speaks, Google Home, etc.)", multiple: true, required: false, submitOnChange: true, width: 12
+            input "alertAudioDevices", "capability.audioNotification", title: "Audio notification devices (optional)", multiple: true, required: false, submitOnChange: true, width: 12
+            input "alertAudioVol", "number", title: "Speech / audio volume (1–100, optional)", range: "1..100", required: false, width: 6
+            input "alertPrefix", "text", title: "Message prefix (optional)", required: false, width: 6
+            paragraph rawHtml: true, columnHeader("What to watch")
+            input "alertOnVacError", "bool", title: "Vacuum errors (e.g. robot trapped, main brush jammed)", defaultValue: true, width: 12
+            input "alertOnDockError", "bool", title: "Dock errors (e.g. water empty, waste tank full, duct blockage)", defaultValue: true, width: 12
+            input "alertOnOffline", "bool", title: "Vacuum offline (unreachable past 90 s grace period)", defaultValue: false, width: 12
+            input "alertOnClear", "bool", title: "Notify when error or offline status clears", defaultValue: false, width: 12
+            input "alertConsumablePct", "enum", title: "Low consumable alert (filter, brushes, sensors)", options: CONSUMABLE_OPTS, defaultValue: "0", width: 12
+        }
+        section(sectionClass: "app-ui-links app-main-settings") {
+            paragraph rawHtml: true, columnHeader("Reminders & Quiet Hours")
+            input "alertsPaused", "bool", title: "Pause all alerts", defaultValue: false, submitOnChange: true, width: 12
+            input "alertRepeatMins", "enum", title: "Repeat reminder while unresolved", options: ALERT_REPEAT_OPTS, defaultValue: "0", submitOnChange: true, width: 12
+            if (((settings.alertRepeatMins ?: "0") as int) > 0) {
+                input "alertMaxRepeats", "number", title: "Max repeat reminders", range: "1..20", defaultValue: 3, width: 12
+            }
+            input "alertCooldownSec", "number", title: "Duplicate alert cooldown (seconds)", range: "0..600", defaultValue: 30, width: 12
+            input "alertModes", "mode", title: "Only alert in these hub modes (optional)", multiple: true, required: false, width: 12
+            input "quietStart", "time", title: "Quiet hours start (suppresses Speech/Audio)", required: false, width: 6
+            input "quietEnd", "time", title: "Quiet hours end", required: false, width: 6
+            input "quietAllowPush", "bool", title: "Still send Push during Quiet Hours", defaultValue: true, width: 12
+            paragraph rawHtml: true, columnHeader("Test & Reset")
+            input "testAlert", "button", title: "Send Test Alert", width: 6
+            input "clearAlerts", "button", title: "Reset Active Alerts", width: 6
+        }
+        versionFooterSection()
+    }
+}
+
+private String alertSummaryText() {
+    if (settings.alertsPaused) return "Paused"
+    List parts = []
+    if (settings.alertPushDevices) parts << "Push (${settings.alertPushDevices.size()})"
+    if (settings.alertSpeechDevices) parts << "Speech (${settings.alertSpeechDevices.size()})"
+    if (settings.alertAudioDevices) parts << "Audio (${settings.alertAudioDevices.size()})"
+    if (!parts) return "Not configured &mdash; tap to set up"
+    int rep = (settings.alertRepeatMins ?: "0") as int
+    if (rep > 0) parts << "Repeat ${rep}m"
+    return parts.join(" &middot; ")
+}
+
+private boolean hasAlertDevices() {
+    (settings.alertPushDevices || settings.alertSpeechDevices || settings.alertAudioDevices) as boolean
+}
+
+private List activeErrorSummaries(List kids) {
+    List out = []
+    kids.each { d ->
+        String e = d.currentValue("error")?.toString()
+        String de = d.currentValue("dockError")?.toString()
+        if (e && e != "no error") out << "${esc(d.displayName)}: ${esc(e)}"
+        if (de && de != "no error") out << "${esc(d.displayName)} dock: ${esc(de)}"
+    }
+    return out
+}
+
+private void syncAlertSubscriptions() {
+    unsubscribe()
+    List kids = getChildDevices().findAll { it.deviceNetworkId != CLOUD_DNI }
+    if (!kids) return
+    int pctThresh = (settings.alertConsumablePct ?: "0") as int
+    kids.each { child ->
+        subscribe(child, "error", "vacuumAlertEvent")
+        subscribe(child, "dockError", "vacuumAlertEvent")
+        subscribe(child, "healthStatus", "vacuumAlertEvent")
+        if (pctThresh > 0) {
+            CONSUMABLE_NAMES.keySet().each { attr -> subscribe(child, attr, "consumableAlertEvent") }
+        }
+    }
+    if (state.activeAlerts && ((settings.alertRepeatMins ?: "0") as int) > 0) runEvery5Minutes("checkAlertRepeats")
+    else unschedule("checkAlertRepeats")
+}
+
+def vacuumAlertEvent(evt) {
+    if (settings.alertsPaused || !hasAlertDevices()) return
+    def dev = evt.device
+    if (!dev) return
+    String attr = evt.name
+    String val = evt.value?.toString()?.trim()
+    if (!val) return
+
+    if (attr == "error" && settings.alertOnVacError == false) return
+    if (attr == "dockError" && settings.alertOnDockError == false) return
+    if (attr == "healthStatus" && !settings.alertOnOffline) return
+
+    String dni = dev.deviceNetworkId
+    String key = "${dni}:${attr}"
+    boolean isActive = (attr == "healthStatus") ? (val == "offline") : (val != "no error")
+    Map active = (state.activeAlerts ?: [:]) as Map
+
+    if (isActive) {
+        long cooldownMs = (((settings.alertCooldownSec != null ? settings.alertCooldownSec : 30) as long) * 1000L)
+        Map sentAt = (state.alertSentAt ?: [:]) as Map
+        Map prev = sentAt[key] as Map
+        if (prev && prev.val == val && (now() - (prev.at as long)) < cooldownMs) return
+        sentAt[key] = [val: val, at: now()]
+        state.alertSentAt = sentAt
+
+        String msg = formatAlertMessage(dev.displayName, attr, val, 0)
+        active[key] = [dni: dni, name: dev.displayName, attr: attr, val: val, count: 1, since: now(), lastAt: now()]
+        state.activeAlerts = active
+        sendAlert(msg, false)
+        if (((settings.alertRepeatMins ?: "0") as int) > 0) runEvery5Minutes("checkAlertRepeats")
+    } else {
+        Map old = active.remove(key) as Map
+        state.activeAlerts = active
+        if (!active) unschedule("checkAlertRepeats")
+        if (old && settings.alertOnClear) {
+            String label = attr == "dockError" ? "dock error" : attr == "healthStatus" ? "connection" : "error"
+            sendAlert("${dev.displayName} ${label} cleared (${val}).", false)
+        }
+    }
+}
+
+def consumableAlertEvent(evt) {
+    if (settings.alertsPaused || !hasAlertDevices()) return
+    int thresh = (settings.alertConsumablePct ?: "0") as int
+    if (thresh <= 0) return
+    def dev = evt.device
+    if (!dev || !evt.value?.toString()?.isNumber()) return
+    int pct = (evt.value as BigDecimal).toInteger()
+    String key = "${dev.deviceNetworkId}:${evt.name}"
+    Map alerted = (state.consumableAlerted ?: [:]) as Map
+    if (pct <= thresh && !alerted[key]) {
+        alerted[key] = true
+        state.consumableAlerted = alerted
+        String label = CONSUMABLE_NAMES[evt.name] ?: evt.name
+        sendAlert("${dev.displayName} ${label} is low (${pct}% remaining).", false)
+    } else if (pct > (thresh + 5) && alerted[key]) {
+        alerted.remove(key)
+        state.consumableAlerted = alerted
+    }
+}
+
+def checkAlertRepeats() {
+    if (settings.alertsPaused || !hasAlertDevices()) return
+    int repMins = (settings.alertRepeatMins ?: "0") as int
+    if (repMins <= 0) { unschedule("checkAlertRepeats"); return }
+    int maxRep = (settings.alertMaxRepeats ?: 3) as int
+    long repMs = (repMins as long) * 60000L
+    Map active = (state.activeAlerts ?: [:]) as Map
+    if (!active) { unschedule("checkAlertRepeats"); return }
+
+    List toRemove = []
+    active.each { String key, Map entry ->
+        def child = getChildDevice(entry.dni as String)
+        if (!child) { toRemove << key; return }
+        String cur = child.currentValue(entry.attr as String)?.toString()?.trim()
+        boolean stillActive = (entry.attr == "healthStatus") ? (cur == "offline") : (cur && cur != "no error")
+        if (!stillActive) { toRemove << key; return }
+        int cnt = (entry.count ?: 1) as int
+        if (cnt <= maxRep && (now() - (entry.lastAt as long)) >= repMs) {
+            sendAlert(formatAlertMessage(child.displayName, entry.attr as String, cur, cnt), false)
+            entry.count = cnt + 1
+            entry.lastAt = now()
+        }
+    }
+    toRemove.each { active.remove(it) }
+    state.activeAlerts = active
+    if (!active) unschedule("checkAlertRepeats")
+}
+
+private String formatAlertMessage(String devName, String attr, String val, int reminderNum) {
+    String core = attr == "dockError" ? "${devName} dock alert: ${val}." :
+        attr == "healthStatus" ? "${devName} is offline." :
+        "${devName} alert: ${val}."
+    return reminderNum > 0 ? "Reminder #${reminderNum}: ${core}" : core
+}
+
+private void sendAlert(String rawMsg, boolean isTest) {
+    if (!isTest && settings.alertModes && !(location.mode in settings.alertModes)) {
+        if (settings.logLevel == "Full") log.debug "Alert suppressed (mode ${location.mode})"
+        return
+    }
+    String prefix = settings.alertPrefix?.toString()?.trim()
+    String msg = prefix ? "${prefix} ${rawMsg}" : rawMsg
+    boolean quiet = !isTest && inQuietHours()
+
+    if (settings.alertPushDevices && (!quiet || settings.quietAllowPush != false)) {
+        settings.alertPushDevices.each { d ->
+            try { d.deviceNotification(msg) } catch (e) { logE "Push alert failed for ${d.displayName}: ${e.message}" }
+        }
+    }
+    if (quiet) {
+        logN "Speech/audio alert suppressed (Quiet Hours): ${msg}"
+        return
+    }
+    Integer vol = settings.alertAudioVol != null ? (settings.alertAudioVol as int) : null
+    Set spokenIds = new HashSet()
+    if (settings.alertSpeechDevices) {
+        settings.alertSpeechDevices.each { d ->
+            spokenIds << d.id.toString()
+            try {
+                if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
+                d.speak(msg)
+            } catch (e) { logE "Speech alert failed for ${d.displayName}: ${e.message}" }
+        }
+    }
+    if (settings.alertAudioDevices) {
+        settings.alertAudioDevices.each { d ->
+            if (spokenIds.contains(d.id.toString())) return
+            try {
+                if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
+                d.playText(msg)
+            } catch (e) { logE "Audio alert failed for ${d.displayName}: ${e.message}" }
+        }
+    }
+    logN "Alert sent: ${msg}"
+}
+
+private boolean inQuietHours() {
+    if (!settings.quietStart || !settings.quietEnd) return false
+    try {
+        Date start = timeToday(settings.quietStart as String, location.timeZone)
+        Date end = timeToday(settings.quietEnd as String, location.timeZone)
+        Date cur = new Date()
+        return start.before(end) ? (cur.after(start) && cur.before(end)) : (cur.after(start) || cur.before(end))
+    } catch (e) { return false }
 }
