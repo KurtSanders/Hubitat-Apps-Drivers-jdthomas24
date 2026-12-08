@@ -1,6 +1,6 @@
 # Roborock Integration for Hubitat
 
-> **Status: v1.1.1.** Local control of Roborock vacuums. After a one-time sign-in, Hubitat talks straight to the vacuum on your network.
+> **Status: v1.2.0.** Local control of Roborock vacuums. After a one-time sign-in, Hubitat talks straight to the vacuum on your network.
 
 ## What you get
 
@@ -8,6 +8,7 @@ One device per vacuum with:
 - **Status:** state, battery, error, dock error, current room, clean time, area and percent, fan power, mop mode, mop water mode, consumables
 - **Commands:** Vacuum Control (Start, Pause, Resume, Dock), Dock Control (empty the bin, wash the mop), clean selected rooms (with optional mop water level), run a Roborock scene, raw commands
 - **Connection:** healthStatus, IP and the local protocol in use
+- **Alerts & Watcher:** built-in Push, Speech/TTS, and Audio notifications for vacuum errors, dock errors, offline status, and low consumables
 
 Attribute names match bloodtick's Roborock driver, so dashboards carry over. Command names are different (see **Moving from bloodtick's driver** below).
 
@@ -66,7 +67,7 @@ Clean area shows as **cleanArea (sq ft)** or **cleanArea (sq m)**. The **Area un
 
 A job started from the Roborock app or a schedule shows up within the docked poll time. A small keepalive every 30 seconds keeps the connection open.
 
-**error** and **dockError** use Roborock's own wording (code list from python-roborock, the library behind Home Assistant's integration). For alerts, trigger a rule on **error** changing to anything but *no error*, rather than on one message. Unknown codes show as *error* plus the number.
+**error** and **dockError** use Roborock's own wording (code list from python-roborock, the library behind Home Assistant's integration). Use the built-in **Alerts & Watcher** page under Quick Settings (see below), or trigger a rule on **error** or **dockError** changing to anything but *no error*. Unknown codes show as *error* plus the number.
 
 **switch** is on while the vacuum is working (cleaning, returning, washing or emptying at the dock) and off when it's docked, paused or idle. **Refresh** checks right away and logs one line, for example "Refreshed, no changes".
 
@@ -92,6 +93,16 @@ Each vacuum is also a button device, for your own one-tap actions:
 3. Add the vacuum to a dashboard as a **Button** tile with the button number.
 
 Pushing a button only sends the `pushed` event. Your rules decide what the vacuum does. Not using buttons? Leave it at 1.
+
+## Alerts & Watcher
+
+Open **Alerts & Watcher** under **Quick Settings** on the app's main page to get notified without writing Rule Machine rules:
+
+- **Notification channels:** **Push notification devices** (`capability.notification`, e.g. Pushover or the Hubitat mobile app), **Speech / TTS devices** (`capability.speechSynthesis`, e.g. Echo Speaks, Google Home, or Sonos), and **Audio notification devices** (`capability.audioNotification`, optional fallback). Devices selected in both Speech and Audio are deduplicated automatically so they never speak twice.
+- **What to watch:** Vacuum `error` and `dockError` changes (on by default), optional `healthStatus` offline alerts (past the 90-second grace period), optional recovery/cleared notifications, and optional low-consumable alerts (10%, 15%, or 20% threshold for filter, brushes, and sensors).
+- **Independent mode filters & Quiet Hours:** **Only send Push in these hub modes** and **Only speak / play audio in these modes** operate independently—so you can mute spoken Echo announcements when Away while still receiving Pushover alerts. **Quiet Hours** silences Speech/Audio while optionally keeping Push enabled.
+- **Repeat reminders & cooldown:** Configurable repeat interval (15 minutes to 4 hours) with a max repeat cap while an error stays unresolved, plus a duplicate alert cooldown.
+- **Live status & testing:** Active `error` and `dockError` states appear as red tags on each vacuum card and in the top banner. Use **Send Test Alert** to verify your devices and click **Done** on the main page to activate subscriptions.
 
 ## Dock Control
 
