@@ -615,6 +615,7 @@ private void processStatus(Map r) {
         String rName = segId < 0 ? null : (roomName(segId) ?: segId.toString())
         sendIf("currentRoom", rName ?: "none")
         if (rName) sendIf("lastRoom", rName)
+        else if (device.currentValue("lastRoom") == null) sendIf("lastRoom", "none")
     }
     if (settings.tileEnable && device.currentValue("tile") == null) scheduleTile()   // first build, or after it was cleared
     boolean active = working || ((r.in_returning ?: 0) as int) != 0
