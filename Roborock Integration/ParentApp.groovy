@@ -1255,7 +1255,7 @@ def alertsPage() {
                 input "alertMaxRepeats", "number", title: "Max repeat reminders", range: "1..20", defaultValue: 3, width: 12
             }
             input "alertCooldownSec", "number", title: "Duplicate alert cooldown (seconds)", range: "0..600", defaultValue: 30, width: 12
-            input "alertModes", "mode", title: "Only alert in these hub modes (optional)", multiple: true, required: false, width: 12
+            input "alertModes", "mode", title: "Only send Push in these hub modes (optional)", multiple: true, required: false, width: 12
             input "speechModes", "mode", title: "Only speak / play audio in these modes (optional)", multiple: true, required: false, width: 12
             input "quietStart", "time", title: "Quiet hours start (suppresses Speech/Audio)", required: false, width: 6
             input "quietEnd", "time", title: "Quiet hours end", required: false, width: 6
@@ -1409,19 +1409,18 @@ private String formatAlertMessage(String devName, String attr, String val, int r
 }
 
 private void sendAlert(String rawMsg, boolean isTest) {
-    if (!isTest && settings.alertModes && !(location.mode in settings.alertModes)) {
-        if (settings.logLevel == "Full") log.debug "Alert suppressed (mode ${location.mode})"
-        return
-    }
     String prefix = settings.alertPrefix?.toString()?.trim()
     String msg = prefix ? "${prefix} ${rawMsg}" : rawMsg
     boolean quiet = !isTest && inQuietHours()
+    boolean pushModeBlocked = !isTest && settings.alertModes && !(location.mode in settings.alertModes)
     boolean speechModeBlocked = !isTest && settings.speechModes && !(location.mode in settings.speechModes)
 
-    if (settings.alertPushDevices && (!quiet || settings.quietAllowPush != false)) {
+    if (settings.alertPushDevices && !pushModeBlocked && (!quiet || settings.quietAllowPush != false)) {
         settings.alertPushDevices.each { d ->
             try { d.deviceNotification(msg) } catch (e) { logE "Push alert failed for ${d.displayName}: ${e.message}" }
         }
+    } else if (pushModeBlocked && settings.alertPushDevices) {
+        logN "Push alert suppressed (mode ${location.mode}): ${msg}"
     }
     if (quiet || speechModeBlocked) {
         logN "Speech/audio alert suppressed (${quiet ? 'Quiet Hours' : 'mode ' + location.mode}): ${msg}"
