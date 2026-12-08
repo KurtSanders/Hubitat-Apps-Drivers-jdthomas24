@@ -166,6 +166,7 @@ metadata {
         attribute "mac", "string"
         attribute "protocol", "string"
         attribute "currentRoom", "string"
+        attribute "lastRoom", "string"
         attribute "tile", "string"
     }
 }
@@ -609,7 +610,12 @@ private void processStatus(Map r) {
         sendIf("cleanPercent (%)", pc, null, "%")
     }
     def seg = r.cleaning_info?.segment_id
-    if (seg != null) sendIf("currentRoom", (seg as int) < 0 ? "none" : (roomName(seg as int) ?: seg.toString()))
+    if (seg != null) {
+        int segId = seg as int
+        String rName = segId < 0 ? null : (roomName(segId) ?: segId.toString())
+        sendIf("currentRoom", rName ?: "none")
+        if (rName) sendIf("lastRoom", rName)
+    }
     if (settings.tileEnable && device.currentValue("tile") == null) scheduleTile()   // first build, or after it was cleared
     boolean active = working || ((r.in_returning ?: 0) as int) != 0
     runIn(active ? 20 : ((settings.dockedPoll ?: "120") as int), "poll")
