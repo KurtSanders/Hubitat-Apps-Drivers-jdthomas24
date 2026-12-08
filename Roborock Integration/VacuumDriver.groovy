@@ -51,6 +51,7 @@
       side by side). Shared static maps are ConcurrentHashMaps (no null values). Refresh also asks the app to
       re-read scenes.
      -1.1.1: Number of buttons setting explained on the device page (see the Buttons tip).
+     -1.2.0: Added waterShortage attribute from get_status (water_shortage_status).
 */
 
 import groovy.transform.Field
@@ -59,7 +60,7 @@ import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
-@Field static final String VERSION = "1.1.1"
+@Field static final String VERSION = "1.2.0"
 @Field static final int GRACE_SEC = 90
 @Field static final int PORT = 58867
 @Field static final String SALT = 'TXdfu$jyZ#TZHsg4'
@@ -131,6 +132,7 @@ metadata {
 
         attribute "dustCollection", "enum", ["off","on"]
         attribute "dockError", "enum", dockErrorCodes.values().collect{ it.toLowerCase() }
+        attribute "waterShortage", "enum", ["ok", "shortage"]
         attribute "name", "string"
         attribute "state", "enum", stateCodes.values().collect{ it.toLowerCase() }
         attribute "error", "string"   // string: the full list is over the hub's 1,024-character enum limit
@@ -359,7 +361,7 @@ def diagReport() {
         "\nModel: ${c.model ?: '?'} | Model code: ${c.modelCode ?: 'tap Rescan in the app'} | Firmware: ${c.fw ?: 'tap Rescan in the app'}" +
         "\nProtocol: ${device.currentValue('protocol') ?: '?'} (cloud pv ${c.pv ?: '?'}) | Health: ${device.currentValue('healthStatus')} | Connected: ${session() ? 'yes' : 'no'}" +
         "\nDriver ${VERSION} | App ${c.appVersion ?: '?'} | Docked poll ${settings.dockedPoll ?: '120'} s | Reconnects since start: ${state.retry ?: 0}" +
-        "\nState: ${device.currentValue('state')} | Error: ${device.currentValue('error')} | Dock error: ${device.currentValue('dockError')}" +
+        "\nState: ${device.currentValue('state')} | Error: ${device.currentValue('error')} | Dock error: ${device.currentValue('dockError')} | Water shortage: ${device.currentValue('waterShortage') ?: '?'}" +
         "\nget_status: ${J(dg.get_status)}" +
         "\nget_consumable: ${J(dg.get_consumable)}" +
         "\nRooms mapped: ${rm != null ? rm.size() : 'no reply'} | Room names in account: ${((c.rooms ?: [:]) as Map).size()}" +
@@ -566,6 +568,10 @@ private void processStatus(Map r) {
         int d = r.dock_error_status as int
         if (sendIf("dockError", (dockErrorCodes[d] ?: "error ${d}").toLowerCase()) && d != 0) logW "Dock error ${d}: ${dockErrorCodes[d] ?: 'not in the list yet, please post this code in the forum thread'}"
     }
+    if (r.water_shortage_status != null) {
+        int ws = r.water_shortage_status as int
+        if (sendIf("waterShortage", ws == 0 ? "ok" : "shortage") && ws != 0) logW "Water shortage reported"
+    }
     codeAttr("fanPower", fanPowerCodes, r.fan_power)
     codeAttr("mopMode", mopModeCodes, r.mop_mode)
     processWater(r.water_box_mode)
@@ -680,14 +686,14 @@ private boolean sendIf(String name, value, String desc = null, String unit = nul
     Map e = [name: name, value: value, descriptionText: desc ?: "${device.displayName} ${name} is ${value}"]
     if (unit) e.unit = unit
     sendEvent(e)
-    if (name in ["state", "switch", "healthStatus", "error", "dockError"]) logN e.descriptionText
+    if (name in ["state", "switch", "healthStatus", "error", "dockError", "waterShortage"]) logN e.descriptionText
     if (settings.tileEnable && name != "tile" && name in TILE_INPUTS) scheduleTile()
     return true
 }
 
 // ---------- dashboard tile ----------
 
-@Field static final List TILE_INPUTS = ["state", "battery", "healthStatus", "error", "dockError", "dustCollection", "cleanTime (min)",
+@Field static final List TILE_INPUTS = ["state", "battery", "healthStatus", "error", "dockError", "waterShortage", "dustCollection", "cleanTime (min)",
     "cleanArea (sq ft)", "cleanArea (sq m)", "cleanPercent (%)", "remainingFilter (%)", "remainingMainBrush (%)", "remainingSideBrush (%)", "name"]
 
 private void scheduleTile() {
@@ -700,7 +706,7 @@ def updateTile() {
     tileAt[device.id] = now()
     Closure a = { String n -> def v = device.currentValue(n); String s = v?.toString()?.trim(); (s && s != "null") ? s : null }
     Closure num = { String n -> String v = a(n); v?.isNumber() ? (v as BigDecimal).toInteger() : null }
-    String nm = device.displayName, st = a("state"), err = a("error"), derr = a("dockError"), du = a("dustCollection")
+    String nm = device.displayName, st = a("state"), err = a("error"), derr = a("dockError"), ws = a("waterShortage"), du = a("dustCollection")
     boolean on = a("healthStatus") == "online"
     boolean act = st in ["cleaning", "spot cleaning", "room clean", "zone clean", "go to", "mapping"]
     boolean dok = st in ["charged", "charging", "docking", "returning dock", "emptying dust bin", "washing the mop"]
@@ -708,6 +714,7 @@ def updateTile() {
     Integer fp = num("remainingFilter (%)"), mp = num("remainingMainBrush (%)"), sp = num("remainingSideBrush (%)")
     Integer caFt = num("cleanArea (sq ft)"), caM = num("cleanArea (sq m)")
     List errs = [err, derr].findAll { it && it != "no error" }.collect { it.capitalize() }
+    if (ws == "shortage") errs << "Water shortage"
     String sbc = act ? "#0d3060" : dok ? "#0d2a1a" : "#162032", slc = act ? "#6af" : dok ? "#4d8" : "#94a3b8"
     Closure pc = { int p -> p >= 50 ? "#4d8" : p >= 25 ? "#fbbf24" : "#f77" }
     List pts = []
