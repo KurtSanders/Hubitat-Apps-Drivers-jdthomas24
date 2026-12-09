@@ -1539,14 +1539,22 @@ private void sendAlert(String rawMsg, boolean isTest) {
         }
         return
     }
-    String speechMsg = msg.replace("&", " and ").replace("(", ", ").replace(")", "").replaceAll(/[<>'"]/, "").replaceAll(/\s+/, " ").replaceAll(/,\s*,/, ",").trim()
+    String speechMsg = msg.replace("&", " and ").replaceAll(/\s*\(\s*/, ", ").replace(")", "").replaceAll(/[<>'"]/, "").replaceAll(/\s+/, " ").replaceAll(/,\s*,/, ",").trim()
     Integer vol = settings.alertAudioVol != null ? (settings.alertAudioVol as int) : null
+    Map pendingVol = vol != null ? ((state.pendingVolRestore ?: [:]) as Map) : null
+    boolean needRestore = false
     Set spokenIds = new HashSet()
     if (settings.alertSpeechDevices) {
         settings.alertSpeechDevices.each { d ->
-            spokenIds << d.id.toString()
+            String did = d.id.toString()
+            spokenIds << did
             try {
-                if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
+                if (vol != null && d.hasCommand("setVolume")) {
+                    def curVol = d.currentValue("volume")
+                    if (pendingVol[did] == null && curVol != null && (curVol as int) != vol) pendingVol[did] = (curVol as int)
+                    if (pendingVol[did] != null) needRestore = true
+                    d.setVolume(vol)
+                }
                 d.speak(speechMsg)
                 if (settings.logLevel == "Full") log.debug "Speech sent to ${d.displayName}: ${speechMsg}"
             } catch (e) { logE "Speech alert failed for ${d.displayName}: ${e.message}" }
@@ -1554,15 +1562,42 @@ private void sendAlert(String rawMsg, boolean isTest) {
     }
     if (settings.alertAudioDevices) {
         settings.alertAudioDevices.each { d ->
-            if (spokenIds.contains(d.id.toString())) return
+            String did = d.id.toString()
+            if (spokenIds.contains(did)) return
             try {
-                if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
+                if (vol != null && d.hasCommand("setVolume")) {
+                    def curVol = d.currentValue("volume")
+                    if (pendingVol[did] == null && curVol != null && (curVol as int) != vol) pendingVol[did] = (curVol as int)
+                    if (pendingVol[did] != null) needRestore = true
+                    d.setVolume(vol)
+                }
                 d.playText(speechMsg)
                 if (settings.logLevel == "Full") log.debug "Audio sent to ${d.displayName}: ${speechMsg}"
             } catch (e) { logE "Audio alert failed for ${d.displayName}: ${e.message}" }
         }
     }
+    if (needRestore && pendingVol) {
+        state.pendingVolRestore = pendingVol
+        int delaySec = Math.min(25, Math.max(8, ((speechMsg.length() / 10) as int) + 4))
+        runIn(delaySec, "restoreSpeechVolumes")
+    }
     logN "Alert sent: ${msg}"
+}
+
+def restoreSpeechVolumes() {
+    Map pending = (state.pendingVolRestore ?: [:]) as Map
+    if (!pending) return
+    state.remove("pendingVolRestore")
+    List devs = (settings.alertSpeechDevices ?: []) + (settings.alertAudioDevices ?: [])
+    pending.each { String did, val ->
+        def d = devs.find { it.id.toString() == did }
+        if (d && val != null && d.hasCommand("setVolume")) {
+            try {
+                d.setVolume(val as int)
+                if (settings.logLevel == "Full") log.debug "Restored volume to ${val} on ${d.displayName}"
+            } catch (e) { logE "Volume restore failed for ${d.displayName}: ${e.message}" }
+        }
+    }
 }
 
 private boolean inQuietHours() {
