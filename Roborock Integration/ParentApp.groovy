@@ -1414,7 +1414,7 @@ def stateAlertEvent(evt) {
         state.vacWorking = working
         String room = dev.currentValue("lastRoom")?.toString()
         String roomTxt = (room && room != "none") ? ", last room: ${room}" : ""
-        String msg = "${dev.displayName} couldn't return to the dock (now idle${roomTxt})."
+        String msg = "${dev.displayName} could not return to the dock (now idle${roomTxt})."
         active[key] = [dni: dni, name: dev.displayName, attr: "returnFail", val: "idle", count: 1, since: now(), lastAt: now()]
         state.activeAlerts = active
         sendAlert(msg, false)
@@ -1511,7 +1511,7 @@ private boolean hasPendingRepeats(Map active) {
 private String formatAlertMessage(String devName, String attr, String val, int reminderNum) {
     String dockLbl = dockStatusLabel(attr)
     String core = dockLbl ? "${devName} dock alert: ${dockLbl} ${val}." :
-        attr == "returnFail" ? "${devName} couldn't return to the dock (now ${val})." :
+        attr == "returnFail" ? "${devName} could not return to the dock (now ${val})." :
         attr == "dockError" ? "${devName} dock alert: ${val}." :
         attr == "healthStatus" ? "${devName} is offline." :
         attr == "waterShortage" ? "${devName} alert: water shortage." :
@@ -1539,7 +1539,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
         }
         return
     }
-    String speechMsg = msg.replace("&", " and ").replaceAll(/[<>]/, " ").replaceAll(/\s+/, " ").trim()
+    String speechMsg = msg.replace("&", " and ").replace("(", ", ").replace(")", "").replaceAll(/[<>'"]/, "").replaceAll(/\s+/, " ").replaceAll(/,\s*,/, ",").trim()
     Integer vol = settings.alertAudioVol != null ? (settings.alertAudioVol as int) : null
     Set spokenIds = new HashSet()
     if (settings.alertSpeechDevices) {
@@ -1548,6 +1548,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
             try {
                 if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
                 d.speak(speechMsg)
+                if (settings.logLevel == "Full") log.debug "Speech sent to ${d.displayName}: ${speechMsg}"
             } catch (e) { logE "Speech alert failed for ${d.displayName}: ${e.message}" }
         }
     }
@@ -1557,6 +1558,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
             try {
                 if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
                 d.playText(speechMsg)
+                if (settings.logLevel == "Full") log.debug "Audio sent to ${d.displayName}: ${speechMsg}"
             } catch (e) { logE "Audio alert failed for ${d.displayName}: ${e.message}" }
         }
     }
