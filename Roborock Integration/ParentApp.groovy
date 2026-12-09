@@ -173,6 +173,7 @@ private String vacuumCardHtml(Map v) {
         ["cleanWaterBox": "Clean water", "dirtyWaterBox": "Dirty water", "dustBagStatus": "Dust bag", "cleaningFluid": "Cleaning fluid"].each { attr, lbl ->
             if (child.currentValue(attr)?.toString() == "problem") errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>${lbl}</span>"
         }
+        if (state.activeAlerts?.containsKey("${child.deviceNetworkId}:returnFail")) errTag += "<span class='p-tag p-tag-danger border-round-xl px-2 py-1 text-xs font-bold'>Not docked (idle)</span>"
     }
     String proto = child?.currentValue("protocol") ?: "not connected"
     String mac = mem("macs")[v.duid] ? " &middot; MAC ${esc(mem("macs")[v.duid])}" : ""
@@ -265,6 +266,8 @@ def appButtonHandler(String btn) {
                 state.remove("activeAlerts")
                 state.remove("alertSentAt")
                 state.remove("consumableAlerted")
+                state.remove("vacStates")
+                state.remove("vacWorking")
                 unschedule("checkAlertRepeats")
                 state.alertMsg = "Active alert tracking and repeat timers reset."
                 break
@@ -1251,6 +1254,8 @@ def alertsPage() {
             input "alertOnWaterShortage", "bool", title: "Water shortage (water_shortage_status from robot)", defaultValue: true, width: 12
             input "alertOnDockStatus", "bool", title: "Dock tank / bag / fluid status (clean/dirty water, dust bag, cleaning fluid)", defaultValue: true, width: 12
             input "alertOnOffline", "bool", title: "Vacuum offline (unreachable past 90 s grace period)", defaultValue: false, width: 12
+            input "alertOnReturnFail", "bool", title: "Failed to return to dock (goes idle after returning/cleaning)", defaultValue: true, width: 12
+            input "alertOnCleanComplete", "bool", title: "Cleaning finished (with duration, area, and last room)", defaultValue: false, width: 12
             input "alertOnClear", "bool", title: "Notify when error or offline status clears", defaultValue: false, width: 12
             input "alertConsumablePct", "enum", title: "Low consumable alert (filter, brushes, sensors)", options: CONSUMABLE_OPTS, defaultValue: "0", width: 12
         }
@@ -1303,6 +1308,7 @@ private List activeErrorSummaries(List kids) {
         ["cleanWaterBox": "clean water box", "dirtyWaterBox": "dirty water box", "dustBagStatus": "dust bag", "cleaningFluid": "cleaning fluid"].each { attr, lbl ->
             if (d.currentValue(attr)?.toString() == "problem") out << "${esc(d.displayName)} dock: ${lbl} problem"
         }
+        if (state.activeAlerts?.containsKey("${d.deviceNetworkId}:returnFail")) out << "${esc(d.displayName)}: failed to return to dock"
     }
     return out
 }
@@ -1312,12 +1318,14 @@ private void syncAlertSubscriptions() {
     List kids = getChildDevices().findAll { it.deviceNetworkId != CLOUD_DNI }
     if (!kids) return
     int pctThresh = (settings.alertConsumablePct ?: "0") as int
+    boolean watchState = (settings.alertOnReturnFail != false) || (settings.alertOnCleanComplete as boolean)
     kids.each { child ->
         subscribe(child, "error", "vacuumAlertEvent")
         subscribe(child, "dockError", "vacuumAlertEvent")
         subscribe(child, "waterShortage", "vacuumAlertEvent")
         ["cleanWaterBox", "dirtyWaterBox", "dustBagStatus", "cleaningFluid"].each { attr -> subscribe(child, attr, "vacuumAlertEvent") }
         subscribe(child, "healthStatus", "vacuumAlertEvent")
+        if (watchState) subscribe(child, "state", "stateAlertEvent")
         if (pctThresh > 0) {
             CONSUMABLE_NAMES.keySet().each { attr -> subscribe(child, attr, "consumableAlertEvent") }
         }
@@ -1372,6 +1380,76 @@ def vacuumAlertEvent(evt) {
     }
 }
 
+def stateAlertEvent(evt) {
+    def dev = evt.device
+    if (!dev) return
+    String dni = dev.deviceNetworkId
+    String newState = evt.value?.toString()?.trim()?.toLowerCase()
+    if (!newState) return
+
+    Map prevMap = (state.vacStates ?: [:]) as Map
+    String prevState = prevMap[dni]?.toString()
+    prevMap[dni] = newState
+    state.vacStates = prevMap
+
+    Map working = (state.vacWorking ?: [:]) as Map
+    List cleanStates = ["cleaning", "spot cleaning", "zone clean", "room clean"]
+    List activeOrReturn = cleanStates + ["returning dock", "go to", "mapping"]
+    List dockedStates = ["charging", "charged", "docking", "emptying dust bin", "washing the mop", "going to wash the mop"]
+    if (newState in cleanStates) {
+        working[dni] = true
+        state.vacWorking = working
+    }
+
+    if (settings.alertsPaused || !hasAlertDevices()) {
+        if (newState in dockedStates) { working.remove(dni); state.vacWorking = working }
+        return
+    }
+
+    String key = "${dni}:returnFail"
+    Map active = (state.activeAlerts ?: [:]) as Map
+
+    if (newState == "idle" && prevState in activeOrReturn && settings.alertOnReturnFail != false) {
+        working.remove(dni)
+        state.vacWorking = working
+        String room = dev.currentValue("lastRoom")?.toString()
+        String roomTxt = (room && room != "none") ? ", last room: ${room}" : ""
+        String msg = "${dev.displayName} couldn't return to the dock (now idle${roomTxt})."
+        active[key] = [dni: dni, name: dev.displayName, attr: "returnFail", val: "idle", count: 1, since: now(), lastAt: now()]
+        state.activeAlerts = active
+        sendAlert(msg, false)
+        if (((settings.alertRepeatMins ?: "0") as int) > 0) runEvery5Minutes("checkAlertRepeats")
+        return
+    }
+
+    if (newState in (dockedStates + cleanStates)) {
+        Map old = active.remove(key) as Map
+        if (old != null) {
+            state.activeAlerts = active
+            if (!hasPendingRepeats(active)) unschedule("checkAlertRepeats")
+            if (settings.alertOnClear) sendAlert("${dev.displayName} return-to-dock alert cleared (${newState}).", false)
+        }
+    }
+
+    if (working[dni] && newState in ["charging", "charged"]) {
+        working.remove(dni)
+        state.vacWorking = working
+        if (settings.alertOnCleanComplete) {
+            List details = []
+            def ct = dev.currentValue("cleanTime (min)")
+            if (ct != null) details << "${ct} min"
+            def caFt = dev.currentValue("cleanArea (sq ft)")
+            def caM = dev.currentValue("cleanArea (sq m)")
+            if (caFt != null) details << "${caFt} sq ft"
+            else if (caM != null) details << "${caM} sq m"
+            String room = dev.currentValue("lastRoom")?.toString()
+            if (room && room != "none") details << "last room: ${room}"
+            String detailTxt = details ? " (${details.join(', ')})" : ""
+            sendAlert("${dev.displayName} finished cleaning${detailTxt}.", false)
+        }
+    }
+}
+
 def consumableAlertEvent(evt) {
     if (settings.alertsPaused || !hasAlertDevices()) return
     int thresh = (settings.alertConsumablePct ?: "0") as int
@@ -1405,8 +1483,8 @@ def checkAlertRepeats() {
     active.each { String key, Map entry ->
         def child = getChildDevice(entry.dni as String)
         if (!child) { toRemove << key; return }
-        String cur = child.currentValue(entry.attr as String)?.toString()?.trim()
-        boolean stillActive = (entry.attr == "healthStatus") ? (cur == "offline") : (entry.attr == "waterShortage") ? (cur == "shortage") : (dockStatusLabel(entry.attr as String) != null) ? (cur == "problem") : (cur && cur != "no error")
+        String cur = child.currentValue(entry.attr == "returnFail" ? "state" : (entry.attr as String))?.toString()?.trim()
+        boolean stillActive = (entry.attr == "returnFail") ? (cur in ["idle", "sleeping"]) : (entry.attr == "healthStatus") ? (cur == "offline") : (entry.attr == "waterShortage") ? (cur == "shortage") : (dockStatusLabel(entry.attr as String) != null) ? (cur == "problem") : (cur && cur != "no error")
         if (!stillActive) { toRemove << key; return }
         int cnt = (entry.count ?: 1) as int
         if (cnt <= maxRep && (now() - (entry.lastAt as long)) >= repMs) {
@@ -1433,6 +1511,7 @@ private boolean hasPendingRepeats(Map active) {
 private String formatAlertMessage(String devName, String attr, String val, int reminderNum) {
     String dockLbl = dockStatusLabel(attr)
     String core = dockLbl ? "${devName} dock alert: ${dockLbl} ${val}." :
+        attr == "returnFail" ? "${devName} couldn't return to the dock (now ${val})." :
         attr == "dockError" ? "${devName} dock alert: ${val}." :
         attr == "healthStatus" ? "${devName} is offline." :
         attr == "waterShortage" ? "${devName} alert: water shortage." :
