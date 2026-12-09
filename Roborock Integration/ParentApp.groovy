@@ -259,7 +259,7 @@ def appButtonHandler(String btn) {
                 break
             case "testAlert":
                 if (!hasAlertDevices()) { state.alertMsg = err("Select at least one Push, Speech, or Audio device below first."); break }
-                sendAlert("Test alert from Roborock Integration: vacuum & dock watcher is active.", true)
+                sendAlert("Test alert from Roborock Integration: vacuum and dock watcher is active.", true)
                 state.alertMsg = "Test alert sent to your selected notification devices."
                 break
             case "clearAlerts":
@@ -1539,6 +1539,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
         }
         return
     }
+    String speechMsg = msg.replace("&", " and ").replaceAll(/[<>]/, " ").replaceAll(/\s+/, " ").trim()
     Integer vol = settings.alertAudioVol != null ? (settings.alertAudioVol as int) : null
     Set spokenIds = new HashSet()
     if (settings.alertSpeechDevices) {
@@ -1546,7 +1547,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
             spokenIds << d.id.toString()
             try {
                 if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
-                d.speak(msg)
+                d.speak(speechMsg)
             } catch (e) { logE "Speech alert failed for ${d.displayName}: ${e.message}" }
         }
     }
@@ -1555,7 +1556,7 @@ private void sendAlert(String rawMsg, boolean isTest) {
             if (spokenIds.contains(d.id.toString())) return
             try {
                 if (vol != null && d.hasCommand("setVolume")) d.setVolume(vol)
-                d.playText(msg)
+                d.playText(speechMsg)
             } catch (e) { logE "Audio alert failed for ${d.displayName}: ${e.message}" }
         }
     }
