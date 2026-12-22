@@ -1,0 +1,18 @@
+{
+    "author": "KurtSanders (jdthomas24 fork)",
+    "gitHubUrl": "https://github.com/KurtSanders",
+    "payPalUrl": "https://www.paypal.com/paypalme/jdthomas24",
+    "packages": [
+        {
+            "name": "Roborock Integration (Fork)",
+            "category": "Integrations",
+            "location": "https://raw.githubusercontent.com/KurtSanders/Hubitat-Apps-Drivers-jdthomas24/dock-error-alerts/Roborock%20Integration/packageManifest-fork.json",
+            "description": "Fork of jdthomas24's Roborock Integration with Alerts & Watcher, Echo Speaks SSML fixes, volume restore, and currentRoom='docked'.",
+            "descriptive": "",
+            "tags": [
+                "Cleaning",
+                "Appliances"
+            ]
+        }
+    ]
+}
