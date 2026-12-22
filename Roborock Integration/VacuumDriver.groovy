@@ -609,13 +609,16 @@ private void processStatus(Map r) {
         if (pc == 0 && ((r.clean_area ?: 0) as long) > 1 && !working) pc = 100
         sendIf("cleanPercent (%)", pc, null, "%")
     }
+    boolean docked = st in [8, 9, 22, 23, 25, 100]
     def seg = r.cleaning_info?.segment_id
     if (seg != null) {
         int segId = seg as int
         String rName = segId < 0 ? null : (roomName(segId) ?: segId.toString())
-        sendIf("currentRoom", rName ?: "none")
+        sendIf("currentRoom", rName ?: (docked ? "docked" : "none"))
         if (rName) sendIf("lastRoom", rName)
         else if (device.currentValue("lastRoom") == null) sendIf("lastRoom", "none")
+    } else if (docked) {
+        sendIf("currentRoom", "docked")
     }
     if (settings.tileEnable && device.currentValue("tile") == null) scheduleTile()   // first build, or after it was cleared
     boolean active = working || ((r.in_returning ?: 0) as int) != 0
